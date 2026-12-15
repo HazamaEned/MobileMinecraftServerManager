@@ -2,8 +2,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/config/connection_config.dart';
 import '../core/config/connection_store.dart';
+import '../core/network/api_client.dart';
 import '../core/network/live_connection.dart';
 import '../core/theme/app_theme.dart';
+import '../features/console/presentation/console_screen.dart';
 import '../features/dashboard/presentation/dashboard_screen.dart';
 import '../features/settings/presentation/settings_screen.dart';
 
@@ -64,6 +66,18 @@ class _AppState extends State<App> {
     );
   }
 
+  void _openConsole() {
+    _navigator.currentState?.push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            ConsoleScreen(connection: _connection, createClient: _createClient),
+      ),
+    );
+  }
+
+  /// Only reachable from screens shown once a config exists.
+  ApiClient _createClient() => ApiClient(_config!);
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -75,7 +89,9 @@ class _AppState extends State<App> {
           ? SettingsScreen(onSave: _save)
           : DashboardScreen(
               connection: _connection,
+              createClient: _createClient,
               onOpenSettings: _openSettings,
+              onOpenConsole: _openConsole,
               onRetry: _connect,
             ),
     );

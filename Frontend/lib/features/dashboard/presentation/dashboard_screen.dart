@@ -2,23 +2,30 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/network/api_client.dart';
 import '../../../core/network/live_connection.dart';
 import '../../../core/network/models.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_card.dart';
+import '../../../core/widgets/log_line.dart';
 import '../../../core/widgets/status_badge.dart';
+import '../../server_control/presentation/server_control_card.dart';
 
 /// Live overview of the Minecraft server.
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({
     super.key,
     required this.connection,
+    required this.createClient,
     required this.onOpenSettings,
+    required this.onOpenConsole,
     required this.onRetry,
   });
 
   final LiveConnection connection;
+  final ApiClient Function() createClient;
   final VoidCallback onOpenSettings;
+  final VoidCallback onOpenConsole;
   final VoidCallback onRetry;
 
   @override
@@ -54,7 +61,16 @@ class DashboardScreen extends StatelessWidget {
                   live: connection.link == LinkState.connected,
                 ),
                 const SizedBox(height: 16),
-                _RecentLogsCard(logs: connection.logs),
+                ServerControlCard(
+                  state: status.state,
+                  live: connection.link == LinkState.connected,
+                  createClient: createClient,
+                ),
+                const SizedBox(height: 16),
+                _RecentLogsCard(
+                  logs: connection.logs,
+                  onOpenConsole: onOpenConsole,
+                ),
               ],
             ],
           ),
@@ -217,43 +233,34 @@ String formatUptime(Duration d) {
 }
 
 class _RecentLogsCard extends StatelessWidget {
-  const _RecentLogsCard({required this.logs});
+  const _RecentLogsCard({required this.logs, required this.onOpenConsole});
 
   static const _count = 6;
 
   final List<LogEntry> logs;
+  final VoidCallback onOpenConsole;
 
   @override
   Widget build(BuildContext context) {
     final recent = logs.skip(logs.length > _count ? logs.length - _count : 0);
     return AppCard(
       title: 'Recent console',
-      child: recent.isEmpty
-          ? const Text(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (recent.isEmpty)
+            const Text(
               'No output yet.',
               style: TextStyle(color: AppColors.muted),
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (final entry in recent)
-                  Text(
-                    entry.line,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 12,
-                      height: 1.5,
-                      color: switch (entry.stream) {
-                        'stderr' => AppColors.red,
-                        'system' => AppColors.muted,
-                        _ => AppColors.foreground,
-                      },
-                    ),
-                  ),
-              ],
             ),
+          for (final entry in recent) LogLine(entry, maxLines: 2),
+          const SizedBox(height: 12),
+          OutlinedButton(
+            onPressed: onOpenConsole,
+            child: const Text('Open console'),
+          ),
+        ],
+      ),
     );
   }
 }

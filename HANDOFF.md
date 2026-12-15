@@ -14,19 +14,21 @@ Current project state, architecture contract, and planning roadmap for **MobileM
   - Manages the Minecraft `.bat` process (`start`, graceful `stop`, `force` kill, `restart`, stdin `command`, buffered logs, and auto-dismissing trailing `pause`).
   - Exposes HTTP REST API + WebSocket `/ws` on `0.0.0.0:8787` with Bearer token auth.
   - **Tests**: `npm --prefix Backend test` passes (10/10 tests across `apiServer.test.js`, `config.test.js`, `serverManager.test.js`).
-- **Frontend (`Frontend/`)** — `flutter analyze` clean, `flutter test` passes (17/17):
+- **Frontend (`Frontend/`)** — `flutter analyze` clean, `flutter test` passes (25/25):
   - Android-only Flutter project (`com.ened.mc_server_manager`) with `INTERNET`, cleartext LAN traffic, and backup disabled (preferences hold the token).
   - `core/`: connection config and storage, HTTP client for status and all `/api/server/*` calls, `LiveConnection` (auto-reconnecting WebSocket), theme, shared widgets.
   - `settings` (edit, test, save) and `dashboard` (live status, uptime, last exit, recent console) screens.
-  - The Dart client was run once against the real backend with a mock `.bat` (start, command, restart, stop). Not yet run on Android.
+  - `server_control` card on the dashboard (start; stop, restart and force stop with confirmation) and `console` screen (live log, command input, quick commands).
+  - The Dart client was run once against the real backend with a mock `.bat` (start, command, restart, stop).
+  - v0.1.0 installed on the phone and connected to the laptop. v0.2.0 (controls and console) not yet tried on the phone.
 
 ### Build Environment
 - `flutter build apk --release` works with JDK 25 (`flutter config --jdk-dir="<path>"`) and produces `Frontend/build/app/outputs/flutter-apk/app-release.apk`, signed with this machine's debug key.
 - If Gradle fails to install the NDK ("Package ndk not found"), install it with the newer CLI: `android sdk install ndk/28.2.13676358` (in the SDK's `cmdline-tools/latest/bin`).
 
 ### Not Started Yet
-- `server_control` and `console` screens (the HTTP client and live log stream they need exist).
-- LAN testing from the phone against a real Minecraft `.bat` server.
+- Controlling a real Minecraft `.bat` server from the phone.
+- Phase 4 conveniences (QR setup, firewall helper).
 
 ---
 
@@ -87,7 +89,7 @@ All endpoints except `GET /api/health` require `Authorization: Bearer <authToken
   - WebSocket client with auto-reconnect, `ping`/`pong` keepalive, and stream parsing for `snapshot`, `status`, and `log`.
 - **Theme & Widgets**: Dark/Minecraft-friendly theme, connection status indicator, error banners.
 
-### Phase 3: Features (`lib/features/`) (`settings` and `dashboard` done)
+### Phase 3: Features (`lib/features/`) (done)
 1. **`settings`**:
    - Enter/save laptop LAN IP, port, and auth token.
    - "Test Connection" button calling `GET /api/health` and `GET /api/status` (verifies both reachability and token validity).

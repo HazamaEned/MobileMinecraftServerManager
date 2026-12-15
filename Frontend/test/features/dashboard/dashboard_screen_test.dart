@@ -13,6 +13,8 @@ void main() {
       MaterialApp(
         home: DashboardScreen(
           connection: connection,
+          createClient: () => throw UnimplementedError(),
+          onOpenConsole: () {},
           onOpenSettings: () {},
           onRetry: () {},
         ),
