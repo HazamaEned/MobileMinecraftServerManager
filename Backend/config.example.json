@@ -1,0 +1,11 @@
+{
+  "host": "0.0.0.0",
+  "port": 8787,
+  "authToken": "CHANGE_ME_TO_A_STRONG_SECRET_TOKEN",
+  "serverBatPath": "C:\\path\\to\\your\\minecraft\\run.bat",
+  "workingDirectory": "",
+  "stopCommand": "stop",
+  "stopTimeoutMs": 30000,
+  "maxLogLines": 500,
+  "autoDismissPause": true
+}

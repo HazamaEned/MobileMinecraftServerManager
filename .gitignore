@@ -1,0 +1,4 @@
+# Backend local config and runtime files
+Backend/config.json
+Backend/node_modules/
+*.log

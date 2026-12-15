@@ -1,0 +1,15 @@
+{
+  "name": "mobile-minecraft-server-manager-backend",
+  "version": "0.1.0",
+  "description": "Host companion service for managing a local Minecraft server (.bat) from the mobile app",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node src/index.js",
+    "init-config": "node src/index.js --init",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
