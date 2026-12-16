@@ -25,9 +25,15 @@ void main() {
 
   Map<String, Object?> backupsJson({
     bool running = false,
+    int? percent,
     String? lastError,
     List<Map<String, Object?>> items = const [item],
-  }) => {'running': running, 'lastError': lastError, 'items': items};
+  }) => {
+    'running': running,
+    'percent': percent,
+    'lastError': lastError,
+    'items': items,
+  };
 
   void usePhone(WidgetTester tester) {
     tester.view.devicePixelRatio = 1;
@@ -86,6 +92,15 @@ void main() {
       expect(find.text('Backing up…'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
       expect(find.textContaining('Disk full'), findsNothing);
+    });
+
+    testWidgets('shows how much is done', (tester) async {
+      await pump(tester, backupsJson(running: true, percent: 42));
+      expect(find.text('Backing up… 42%'), findsOneWidget);
+      final bar = tester.widget<LinearProgressIndicator>(
+        find.byType(LinearProgressIndicator),
+      );
+      expect(bar.value, 0.42);
     });
   });
 
@@ -162,8 +177,22 @@ void main() {
       response.complete(http.Response('{}', 200));
       await tester.pump();
       await tester.pump();
-      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      // Unknown until the laptop starts archiving.
+      double? progress() => tester
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .value;
+      expect(progress(), isNull);
       expect(canBackUp(tester), isFalse);
+
+      connection.handleMessage(
+        jsonEncode({
+          'type': 'backups',
+          'backups': backupsJson(running: true, percent: 70, items: []),
+        }),
+      );
+      await tester.pump();
+      expect(progress(), 0.7);
+      expect(find.text('Backing up… 70%'), findsOneWidget);
 
       connection.handleMessage(
         jsonEncode({'type': 'backups', 'backups': backupsJson()}),

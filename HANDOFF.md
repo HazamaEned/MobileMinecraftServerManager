@@ -13,16 +13,16 @@ Current project state, architecture contract, and planning roadmap for **MobileM
   - Supports `--init` (`npm run init-config`) to generate `Backend/config.json` with a random `authToken`.
   - Manages the Minecraft `.bat` process (`start`, graceful `stop`, `force` kill, `restart`, stdin `command`, buffered logs, and auto-dismissing trailing `pause`).
   - Exposes HTTP REST API + WebSocket `/ws` on `0.0.0.0:8787` with Bearer token auth.
-  - **Tests**: `npm --prefix Backend test` passes (57/57).
+  - **Tests**: `npm --prefix Backend test` passes (60/60).
   - v0.2.0: player tracking from console lines, world backups (zip via Windows' `tar.exe`), countdown restarts, and automatic restart after a crash. Tested with mock servers only. Details and settings are in `Backend/README.md`.
   - Known limits: Windows' `tar` fails on world file names outside the system code page; an in-game `/stop` looks like a crash if command feedback is turned off.
-- **Frontend (`Frontend/`)** — `flutter analyze` clean, `flutter test` passes (57/57):
+- **Frontend (`Frontend/`)** — `flutter analyze` clean, `flutter test` passes (58/58):
   - Android-only Flutter project (`com.ened.mc_server_manager`) with `INTERNET`, cleartext LAN traffic, and backup disabled (preferences hold the token).
   - `core/`: connection config and storage, HTTP client for status and all `/api/server/*` calls, `LiveConnection` (auto-reconnecting WebSocket), theme, shared widgets.
   - `settings` (edit, test, save) and `dashboard` (live status, uptime, last exit, recent console) screens.
   - `server_control` card on the dashboard (start; stop, restart and force stop with confirmation) and `console` screen (live log, command input, quick commands).
   - The Dart client was run once against the real backend with a mock `.bat` (start, command, restart, stop).
-  - v0.1.0 installed on the phone and connected to the laptop. v0.4.0 (startup progress, new theme, button icons, players, backups, countdown restart, crash notices) is built but not yet tried on the phone. It needs backend v0.2.0 for the new features; with an older one they stay hidden.
+  - v0.1.0 installed on the phone and connected to the laptop. v0.4.0 (startup progress, new theme, button icons, players, backups, countdown restart, crash notices) is built but not yet tried on the phone. It needs backend v0.2.0 for the new features; with an older one they stay hidden. The backup progress percentage needs the current backend; without it the bar only shows that a backup is running. Backups are meant to go to `D:\mcm-backups`: `backupDirectory` still has to be set in the `config.json` on the laptop.
   - Startup progress is read from console milestones in `core/network/startup_progress.dart`; extend the patterns there if a modded server words them differently.
 
 ### Build Environment
@@ -63,14 +63,14 @@ All endpoints except `GET /api/health` require `Authorization: Bearer <authToken
 | `POST /api/server/restart` | Graceful stop then start | Optional `{ "delaySeconds": 60, "backup": true }` | Updated status; with either option, returns once scheduled |
 | `POST /api/server/restart/cancel` | Cancel a countdown or crash restart | — | Updated status |
 | `GET /api/players` | Who is online | — | `{ online, max }` |
-| `GET /api/backups` | Backup state and list | — | `{ running, lastError, items }` |
+| `GET /api/backups` | Backup state and list | — | `{ running, percent, lastError, items }` (`percent`: 0-100 while archiving, else `null`) |
 | `POST /api/backups` | Start a world backup | — | Same, with `running: true` |
 | `POST /api/server/command` | Send command to stdin | `{ "command": "..." }` | Command acknowledgement |
 
 ### WebSocket (`WS /ws`)
 - **Server -> Client** message `type`s:
   - `snapshot` — Initial status, recent buffered logs, players and backups on connect
-  - `players` / `backups` — Same shapes as the HTTP endpoints, sent on change
+  - `players` / `backups` — Same shapes as the HTTP endpoints, sent on change (`backups` also on each percent of progress)
   - `status` — Server lifecycle state change
   - `log` — New console output line
   - `pong` — Heartbeat reply

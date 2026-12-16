@@ -92,9 +92,14 @@ const fakeArchive = async ({ outputPath }) => fs.writeFileSync(outputPath, 'zip'
 async function startAndWait(backups) {
   const state = backups.start();
   assert.equal(state.running, true);
-  const [finished] = await once(backups, 'change');
-  assert.equal(finished.running, false);
-  return finished;
+  return waitUntilFinished(backups);
+}
+
+async function waitUntilFinished(backups) {
+  for (;;) {
+    const [state] = await once(backups, 'change');
+    if (!state.running) return state;
+  }
 }
 
 function extractedFiles(archivePath) {
@@ -173,6 +178,31 @@ describe('BackupManager with real tar', { skip: skipWithoutBsdtar }, () => {
       assert.equal(extractedFiles(path.join(destination, state.items[0].name)).length, 3);
     }
   });
+
+  // tar prints "ö" garbled and "€" as octal.
+  for (const level of ['wörld', 'w€rld']) {
+    it(`reports progress by size for a level named "${level}"`, async () => {
+      const dir = makeTempDir();
+      writeWorld(dir, level);
+      fs.writeFileSync(path.join(dir, level, 'big.dat'), Buffer.alloc(100_000));
+      fs.writeFileSync(path.join(dir, level, 'session.lock'), Buffer.alloc(100_000));
+      const fractions = [];
+      await createZipArchive({
+        cwd: dir,
+        folders: [level],
+        outputPath: path.join(dir, 'a.partial'),
+        onProgress: (fraction) => fractions.push(fraction),
+      });
+      assert.equal(fractions.length, 4);
+      assert.equal(fractions[0], 0);
+      assert.equal(fractions.at(-1), 1);
+      assert.deepEqual(
+        fractions,
+        [...fractions].sort((a, b) => a - b)
+      );
+      assert.ok(fractions.some((value, i) => i > 0 && value - fractions[i - 1] > 0.9));
+    });
+  }
 
   it('reports the tar error output, capped', async () => {
     const dir = makeTempDir();
@@ -277,6 +307,66 @@ describe('BackupManager online backups', () => {
     const state = await startAndWait(backups);
     assert.match(state.lastError, /server stopped/);
     assert.deepEqual(fs.readdirSync(destination), []);
+  });
+});
+
+describe('BackupManager progress', () => {
+  it('stops measuring file sizes once aborted', async (t) => {
+    const dir = makeTempDir();
+    writeWorld(dir, 'world');
+    const abort = new AbortController();
+    const reason = new Error('aborted');
+    const stat = t.mock.method(fs.promises, 'stat', async () => {
+      abort.abort(reason);
+      return { size: 1 };
+    });
+    await assert.rejects(
+      createZipArchive({
+        cwd: dir,
+        folders: ['world'],
+        outputPath: path.join(dir, 'a.partial'),
+        signal: abort.signal,
+      }),
+      reason
+    );
+    assert.equal(stat.mock.callCount(), 1);
+  });
+
+  it('emits whole percent steps and resets when finished', async () => {
+    const { backups } = setup({
+      options: {
+        archiveImpl: async (request) => {
+          for (const fraction of [0, 0.421, 0.429, 1.2]) request.onProgress(fraction);
+          await fakeArchive(request);
+        },
+      },
+    });
+    const percents = [];
+    backups.on('change', ({ running, percent }) => percents.push([running, percent]));
+    const state = await startAndWait(backups);
+    assert.equal(state.lastError, null);
+    assert.deepEqual(percents, [
+      [true, null],
+      [true, 0],
+      [true, 42],
+      [true, 100],
+      [false, null],
+    ]);
+  });
+
+  it('survives a throwing listener', async () => {
+    const { backups } = setup({
+      options: {
+        archiveImpl: async (request) => {
+          request.onProgress(0.5);
+          await fakeArchive(request);
+        },
+      },
+    });
+    backups.on('change', ({ percent }) => {
+      if (percent === 50) throw new Error('listener');
+    });
+    assert.equal((await backups.createWhileLocked()).lastError, null);
   });
 });
 
@@ -387,7 +477,12 @@ describe('BackupManager paths', () => {
       config: { backupDirectory: 'my backups' },
       options: { archiveImpl: fakeArchive },
     });
-    assert.deepEqual(backups.getState(), { running: false, lastError: null, items: [] });
+    assert.deepEqual(backups.getState(), {
+      running: false,
+      percent: null,
+      lastError: null,
+      items: [],
+    });
     const state = await startAndWait(backups);
     assert.ok(fs.existsSync(path.join(dir, 'my backups', state.items[0].name)));
   });

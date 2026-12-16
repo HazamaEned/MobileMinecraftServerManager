@@ -12,6 +12,6 @@
   "autoRestartMaxAttempts": 3,
   "autoRestartWindowMs": 600000,
   "autoRestartDelayMs": 10000,
-  "backupDirectory": "",
+  "backupDirectory": "D:\\mcm-backups",
   "maxBackups": 10
 }

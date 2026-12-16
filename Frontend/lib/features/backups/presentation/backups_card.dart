@@ -4,6 +4,7 @@ import '../../../core/network/models.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_card.dart';
 import 'backup_format.dart';
+import 'backup_progress.dart';
 
 /// Dashboard summary of the world backups.
 class BackupsCard extends StatelessWidget {
@@ -19,11 +20,9 @@ class BackupsCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (backups.running) ...[
-            const Text('Backing up…'),
-            const SizedBox(height: 8),
-            const LinearProgressIndicator(),
-          ] else ...[
+          if (backups.running)
+            BackupProgress(percent: backups.percent)
+          else ...[
             if (backups.items.firstOrNull case final latest?)
               Text('Latest: ${describeBackup(latest)}')
             else

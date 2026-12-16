@@ -121,12 +121,14 @@ class PlayerList {
 class BackupList {
   const BackupList({
     this.running = false,
+    this.percent,
     this.lastError,
     this.items = const [],
   });
 
   factory BackupList.fromJson(Map<String, dynamic> json) => BackupList(
     running: json['running'] == true,
+    percent: (json['percent'] as num?)?.toInt(),
     lastError: json['lastError'] as String?,
     items: [
       for (final item in json['items'] as List<dynamic>)
@@ -135,6 +137,9 @@ class BackupList {
   );
 
   final bool running;
+
+  /// How much of the running backup is done, 0 to 100; null while unknown.
+  final int? percent;
 
   /// Why the latest attempt failed; null if it succeeded.
   final String? lastError;

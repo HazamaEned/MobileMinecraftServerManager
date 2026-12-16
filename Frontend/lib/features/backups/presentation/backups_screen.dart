@@ -6,6 +6,7 @@ import '../../../core/network/models.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_card.dart';
 import 'backup_format.dart';
+import 'backup_progress.dart';
 
 /// Starts world backups and lists the ones on the laptop.
 class BackupsScreen extends StatefulWidget {
@@ -83,6 +84,7 @@ class _BackupsScreenState extends State<BackupsScreen> {
               children: [
                 _BackUpCard(
                   running: running,
+                  percent: backups?.percent,
                   notice: running ? null : blocked,
                   requestError: _error,
                   lastError: running ? null : backups?.lastError,
@@ -108,6 +110,7 @@ class _BackupsScreenState extends State<BackupsScreen> {
 class _BackUpCard extends StatelessWidget {
   const _BackUpCard({
     required this.running,
+    required this.percent,
     required this.notice,
     required this.requestError,
     required this.lastError,
@@ -115,6 +118,7 @@ class _BackUpCard extends StatelessWidget {
   });
 
   final bool running;
+  final int? percent;
   final String? notice;
   final String? requestError;
   final String? lastError;
@@ -136,9 +140,7 @@ class _BackUpCard extends StatelessWidget {
           ),
           if (running) ...[
             const SizedBox(height: 12),
-            const Text('Backing up…'),
-            const SizedBox(height: 8),
-            const LinearProgressIndicator(),
+            BackupProgress(percent: percent),
           ],
           if (notice case final notice?) ...[
             const SizedBox(height: 12),

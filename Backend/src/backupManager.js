@@ -40,14 +40,21 @@ export class BackupManager extends EventEmitter {
     this.now = options.now ?? (() => new Date());
 
     this._running = false;
+    this._percent = null;
     this._lastError = null;
   }
 
   /**
-   * Returns the backup state, with existing backups newest first.
+   * Returns the backup state, with existing backups newest first. percent is
+   * null while nothing has been archived yet, or when it cannot be determined.
    */
   getState() {
-    return { running: this._running, lastError: this._lastError, items: this._listItems() };
+    return {
+      running: this._running,
+      percent: this._percent,
+      lastError: this._lastError,
+      items: this._listItems(),
+    };
   }
 
   /**
@@ -108,14 +115,28 @@ export class BackupManager extends EventEmitter {
 
   _begin() {
     this._running = true;
+    this._percent = null;
     this._lastError = null;
     this.emit('change', this.getState());
   }
 
   _finish(error) {
     this._running = false;
+    this._percent = null;
     this._lastError = error ? error.message || String(error) : null;
     this.emit('change', this.getState());
+  }
+
+  _reportProgress(fraction) {
+    const percent = Math.min(100, Math.floor(fraction * 100));
+    // Only whole steps, so clients get at most about a hundred updates.
+    if (percent === this._percent) return;
+    this._percent = percent;
+    try {
+      this.emit('change', this.getState());
+    } catch {
+      // A throwing listener must not fail the backup.
+    }
   }
 
   async _backup() {
@@ -135,6 +156,7 @@ export class BackupManager extends EventEmitter {
         folders,
         outputPath: partialPath,
         signal,
+        onProgress: (fraction) => this._reportProgress(fraction),
       });
 
     let finalName;
@@ -410,15 +432,26 @@ export function defaultTarPath(platform = process.platform) {
 
 /**
  * Zips folders (relative to cwd) into outputPath, leaving out session.lock.
+ * onProgress receives the fraction of the input bytes archived so far.
  */
-export async function createZipArchive({ cwd, folders, outputPath, signal, tarPath }) {
+export async function createZipArchive({
+  cwd,
+  folders,
+  outputPath,
+  signal,
+  tarPath,
+  onProgress = () => {},
+}) {
   const toTarPath = (value) => value.split(path.sep).join('/');
   const args = [
     '-c',
+    // Prints "a <path>" per entry, ending the line once the entry is written.
+    '-v',
     // Follows a world folder that is itself a link.
     '-H',
     '-f',
     // Relative, as Windows' tar cannot open paths outside the ANSI code page.
+    // Stays absolute when the backups are on another drive.
     toTarPath(path.relative(cwd, outputPath)),
     '--format',
     'zip',
@@ -432,16 +465,35 @@ export async function createZipArchive({ cwd, folders, outputPath, signal, tarPa
     ...folders.map((folder) => `./${toTarPath(folder)}`),
   ];
 
+  const sizes = await measureFiles(cwd, folders.map(toTarPath), signal);
   signal?.throwIfAborted();
+  const tracker = createProgressTracker(sizes, onProgress);
   const child = spawn(tarPath ?? defaultTarPath(), args, {
     cwd,
     stdio: ['ignore', 'ignore', 'pipe'],
     windowsHide: true,
   });
   let stderr = '';
+  let pending = '';
+  const onLine = (line) => {
+    const entry = /^a (\.\/.*)$/.exec(line)?.[1];
+    if (entry === undefined) {
+      stderr = `${stderr}${line}\n`.slice(0, MAX_STDERR_CHARS);
+      return;
+    }
+    // An error while reading a file is appended to that file's own line.
+    const failure = /^(.*?)(?:bsd)?tar(?:\.exe)?: (.*)$/.exec(entry);
+    if (failure) {
+      stderr = `${stderr}${failure[1]}: ${failure[2]}\n`.slice(0, MAX_STDERR_CHARS);
+    } else {
+      tracker(entry);
+    }
+  };
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (chunk) => {
-    stderr = (stderr + chunk).slice(0, MAX_STDERR_CHARS);
+    const lines = (pending + chunk).split(/\r?\n/);
+    pending = lines.pop();
+    lines.forEach(onLine);
   });
 
   const onAbort = () => child.kill('SIGKILL');
@@ -453,12 +505,66 @@ export async function createZipArchive({ cwd, folders, outputPath, signal, tarPa
       child.on('close', resolve);
     });
     signal?.throwIfAborted();
+    if (pending) onLine(pending);
     if (code !== 0) {
       throw new BackupError(describeTarFailure(code, stderr.trim()));
     }
   } finally {
     signal?.removeEventListener('abort', onAbort);
   }
+}
+
+/**
+ * tar prints names in the system code page, or bytes it considers unprintable as
+ * octal ("\200"), so only their ASCII part is compared.
+ */
+function progressKey(name) {
+  return name.replace(/[^\x20-\x7e]/g, '');
+}
+
+function printedProgressKey(entry) {
+  return progressKey(entry.replace(/\\[0-7]{3}/g, ''));
+}
+
+/**
+ * Returns file sizes by progress key, for folders given with forward slashes.
+ */
+async function measureFiles(cwd, folders, signal) {
+  const sizes = new Map();
+  const visit = async (folder) => {
+    // Unreadable entries are left for tar to report.
+    const entries = await fs.promises
+      .readdir(path.join(cwd, folder), { withFileTypes: true })
+      .catch(() => []);
+    for (const entry of entries) {
+      signal?.throwIfAborted();
+      const name = `${folder}/${entry.name}`;
+      if (entry.isDirectory()) {
+        await visit(name);
+      } else if (entry.isFile() && entry.name !== 'session.lock') {
+        const stats = await fs.promises.stat(path.join(cwd, name)).catch(() => null);
+        const key = progressKey(name);
+        sizes.set(key, (sizes.get(key) ?? 0) + (stats?.size ?? 0));
+      }
+    }
+  };
+  for (const folder of folders) await visit(`./${folder}`);
+  return sizes;
+}
+
+function createProgressTracker(sizes, onProgress) {
+  let total = 0;
+  for (const size of sizes.values()) total += size;
+  let done = 0;
+  if (total > 0) onProgress(0);
+  return (entry) => {
+    const key = printedProgressKey(entry);
+    const size = sizes.get(key);
+    if (!size) return;
+    sizes.delete(key);
+    done += size;
+    onProgress(done / total);
+  };
 }
 
 function describeTarFailure(code, stderr) {
