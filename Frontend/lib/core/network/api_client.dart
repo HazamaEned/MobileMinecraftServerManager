@@ -68,9 +68,29 @@ class ApiClient {
     ),
   );
 
-  Future<ServerStatus> restart() async => _parseStatus(
-    await _send('POST', '/api/server/restart', timeout: lifecycleTimeout),
+  /// With a delay or a backup this returns once the restart is scheduled, and
+  /// progress arrives over the live connection.
+  Future<ServerStatus> restart({
+    Duration delay = Duration.zero,
+    bool backup = false,
+  }) async => _parseStatus(
+    await _send(
+      'POST',
+      '/api/server/restart',
+      body: delay > Duration.zero || backup
+          ? {'delaySeconds': delay.inSeconds, 'backup': backup}
+          : null,
+      timeout: lifecycleTimeout,
+    ),
   );
+
+  /// Cancels a counting-down restart, including one following a crash.
+  Future<ServerStatus> cancelRestart() async =>
+      _parseStatus(await _send('POST', '/api/server/restart/cancel'));
+
+  /// Returns once the backup has started; progress arrives over the live
+  /// connection.
+  Future<void> startBackup() => _send('POST', '/api/backups');
 
   Future<void> sendCommand(String command) =>
       _send('POST', '/api/server/command', body: {'command': command});

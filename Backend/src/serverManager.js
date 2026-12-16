@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_CONFIG } from './config.js';
 
 export const ServerStatus = Object.freeze({
   OFFLINE: 'offline',
@@ -31,6 +32,17 @@ export class ServerConfigError extends Error {
 const DEFAULT_READY_PATTERN = /Done \([^)]+\)! For help, type/i;
 const PAUSE_PROMPT_PATTERN = /Press any key to continue/i;
 
+// Feedback of the stop command, alone or as "[Name: ...]" (the name may carry a
+// bracketed team prefix). Anchored to the log prefix so chat cannot spoof it.
+// "Stopping server" is deliberately not matched: vanilla prints it on crashes too.
+const INTENTIONAL_STOP_PATTERN =
+  /^(?:\[[^\]]*\]\s*)+: (?:Stopping the server|\[(?:\[[^[\]<>:]*\]|[^[\]<>:])+: Stopping the server\])$/;
+
+const MAX_RESTART_DELAY_SECONDS = 3600;
+const RESTART_WARNING_SECONDS = [300, 60, 10];
+// setTimeout fires immediately for anything longer than this.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /**
  * Manages the lifecycle, console stream, and command input of a Minecraft
  * server launched via a Windows .bat script (or executable in tests).
@@ -54,11 +66,31 @@ export class MinecraftServerManager extends EventEmitter {
     this._operationLock = null;
     this._exitPromise = null;
     this._stopRequested = false;
+    this._intentionalStopSeen = false;
+    this._shuttingDown = false;
+
+    /**
+     * Optional async hook run by a scheduled restart with backup: true, while
+     * the server is offline and the operation lock is held.
+     */
+    this.beforeOfflineStart = null;
+    this._schedule = null;
+    this._crashRestartTimes = [];
+    this._crashRestartGaveUp = false;
 
     this._logs = [];
     this._nextLogId = 1;
     this._partialStdout = '';
     this._partialStderr = '';
+  }
+
+  /**
+   * Absolute folder the server runs in.
+   */
+  get workingDirectory() {
+    return this.config.workingDirectory
+      ? path.resolve(this.config.workingDirectory)
+      : path.dirname(path.resolve(this.config.serverBatPath));
   }
 
   /**
@@ -79,6 +111,18 @@ export class MinecraftServerManager extends EventEmitter {
       lastExit: this._lastExit,
       batPath: this.config.serverBatPath,
       workingDirectory: this.config.workingDirectory || path.dirname(this.config.serverBatPath),
+      scheduledRestart: this._schedule
+        ? {
+            remainingMs: Math.max(0, this._schedule.dueAt - Date.now()),
+            reason: this._schedule.reason,
+            backup: this._schedule.backup,
+          }
+        : null,
+      crashRestarts: {
+        count: this._recentCrashRestarts().length,
+        max: this._setting('autoRestartMaxAttempts'),
+        gaveUp: this._crashRestartGaveUp,
+      },
     };
   }
 
@@ -107,7 +151,11 @@ export class MinecraftServerManager extends EventEmitter {
           'SERVER_ALREADY_ACTIVE'
         );
       }
-      return this._startInternal();
+      // Throws on a bad config, in which case a pending schedule must survive.
+      this._startInternal();
+      this._resetCrashRestarts();
+      this._clearSchedule();
+      return this.getStatus();
     });
   }
 
@@ -120,6 +168,7 @@ export class MinecraftServerManager extends EventEmitter {
       if (this._status === ServerStatus.OFFLINE || !this._child) {
         throw new ServerConflictError('Server is already offline.', 'SERVER_NOT_RUNNING');
       }
+      this._clearSchedule();
       return this._stopInternal({ force });
     });
   }
@@ -129,11 +178,89 @@ export class MinecraftServerManager extends EventEmitter {
    */
   async restart({ force = false } = {}) {
     return this._runExclusive(async () => {
+      this._resetCrashRestarts();
+      this._clearSchedule();
       if (this._status !== ServerStatus.OFFLINE && this._child) {
         await this._stopInternal({ force });
       }
       return this._startInternal();
     });
+  }
+
+  /**
+   * Schedules a graceful restart, warning players in chat during the countdown.
+   */
+  scheduleRestart({ delaySeconds = 0, backup = false } = {}) {
+    if (
+      !Number.isInteger(delaySeconds) ||
+      delaySeconds < 0 ||
+      delaySeconds > MAX_RESTART_DELAY_SECONDS
+    ) {
+      const error = new Error(
+        `delaySeconds must be an integer between 0 and ${MAX_RESTART_DELAY_SECONDS}.`
+      );
+      error.statusCode = 400;
+      error.code = 'INVALID_DELAY';
+      throw error;
+    }
+    if (
+      this._shuttingDown ||
+      (this._status !== ServerStatus.STARTING && this._status !== ServerStatus.RUNNING)
+    ) {
+      throw new ServerConflictError(
+        `Cannot schedule a restart while server status is "${this._status}".`,
+        'SERVER_NOT_RUNNING'
+      );
+    }
+    if (this._schedule) {
+      throw new ServerConflictError(
+        'A restart is already scheduled.',
+        'RESTART_ALREADY_SCHEDULED'
+      );
+    }
+
+    const schedule = this._setSchedule({
+      delayMs: delaySeconds * 1000,
+      reason: 'user',
+      backup: Boolean(backup),
+    });
+    this._emitStatus();
+
+    if (delaySeconds > 0) {
+      this._announceRestart(delaySeconds);
+      for (const seconds of RESTART_WARNING_SECONDS) {
+        if (seconds < delaySeconds) {
+          schedule.timers.push(
+            setTimeout(() => this._announceRestart(seconds), (delaySeconds - seconds) * 1000)
+          );
+        }
+      }
+    }
+    return this.getStatus();
+  }
+
+  /**
+   * Cancels a restart countdown or a pending restart after a crash.
+   */
+  cancelScheduledRestart() {
+    if (!this._schedule) {
+      throw new ServerConflictError('No restart is scheduled.', 'NO_RESTART_SCHEDULED');
+    }
+    const { reason } = this._schedule;
+    this._clearSchedule();
+    this._appendLog('system', 'Scheduled restart cancelled.');
+    if (reason === 'user') {
+      this._say('Restart cancelled');
+    }
+    return this.getStatus();
+  }
+
+  /**
+   * Runs fn while holding the lifecycle lock, so start/stop/restart are
+   * rejected until it settles.
+   */
+  runExclusive(fn) {
+    return this._runExclusive(fn);
   }
 
   /**
@@ -161,6 +288,11 @@ export class MinecraftServerManager extends EventEmitter {
       );
     }
 
+    const stopCommand = this.config.stopCommand || 'stop';
+    if (command.replace(/^\//, '') === stopCommand.replace(/^\//, '')) {
+      this._stopRequested = true;
+    }
+
     this._appendLog('system', `> ${command}`);
     const eol = this.platform === 'win32' ? '\r\n' : '\n';
     this._child.stdin.write(`${command}${eol}`);
@@ -171,6 +303,10 @@ export class MinecraftServerManager extends EventEmitter {
    * Used during companion shutdown to stop the Minecraft server cleanly.
    */
   async shutdown() {
+    this._shuttingDown = true;
+    this._clearSchedule();
+    await this._waitForLock();
+
     if (this._status !== ServerStatus.OFFLINE && this._child) {
       try {
         await this.stop();
@@ -189,12 +325,119 @@ export class MinecraftServerManager extends EventEmitter {
     }
     this._operationLock = (async () => {
       try {
-        return await fn();
+        // The wrapper keeps a synchronous throw from clearing the lock before it is set.
+        return await (async () => fn())();
       } finally {
         this._operationLock = null;
       }
     })();
     return this._operationLock;
+  }
+
+  async _waitForLock() {
+    while (this._operationLock) {
+      try {
+        await this._operationLock;
+      } catch {
+        // Reported to whoever started that operation.
+      }
+    }
+  }
+
+  _setting(key) {
+    return this.config[key] ?? DEFAULT_CONFIG[key];
+  }
+
+  _setSchedule({ delayMs, reason, backup }) {
+    const schedule = { reason, backup, dueAt: Date.now() + delayMs, timers: [] };
+    schedule.timers.push(
+      setTimeout(() => this._runSchedule(schedule), Math.min(delayMs, MAX_TIMER_MS))
+    );
+    this._schedule = schedule;
+    return schedule;
+  }
+
+  _clearSchedule({ emit = true } = {}) {
+    if (!this._schedule) return;
+    for (const timer of this._schedule.timers) clearTimeout(timer);
+    this._schedule = null;
+    if (emit) this._emitStatus();
+  }
+
+  async _runSchedule(schedule) {
+    try {
+      await this._waitForLock();
+      // It may have been cancelled while waiting.
+      if (this._schedule !== schedule) return;
+
+      await this._runExclusive(async () => {
+        if (schedule.reason === 'user') this._resetCrashRestarts();
+        this._clearSchedule();
+        if (this._child) {
+          await this._stopInternal({ force: false });
+        }
+        if (schedule.backup && this.beforeOfflineStart) {
+          try {
+            await this.beforeOfflineStart();
+          } catch (err) {
+            this._appendLog(
+              'system',
+              `Backup before restart failed: ${err?.message ?? err}. Starting anyway.`
+            );
+          }
+        }
+        if (!this._shuttingDown) this._startInternal();
+      });
+    } catch (err) {
+      this._appendLog('system', `Scheduled restart failed: ${err?.message ?? err}`);
+    }
+  }
+
+  _announceRestart(seconds) {
+    this._say(`Server restarting in ${formatDuration(seconds)}`);
+  }
+
+  _say(message) {
+    try {
+      this.sendCommand(`say ${message}`);
+    } catch {
+      // Announcements are best effort; the server may be going down already.
+    }
+  }
+
+  _recentCrashRestarts() {
+    const cutoff = Date.now() - this._setting('autoRestartWindowMs');
+    return this._crashRestartTimes.filter((time) => time > cutoff);
+  }
+
+  _resetCrashRestarts() {
+    if (this._crashRestartTimes.length === 0 && !this._crashRestartGaveUp) return;
+    this._crashRestartTimes = [];
+    this._crashRestartGaveUp = false;
+    this._emitStatus();
+  }
+
+  _scheduleCrashRestart() {
+    if (!this.config.autoRestart || this._shuttingDown) return;
+
+    const max = this._setting('autoRestartMaxAttempts');
+    this._crashRestartTimes = this._recentCrashRestarts();
+    if (this._crashRestartTimes.length >= max) {
+      this._crashRestartGaveUp = true;
+      this._appendLog(
+        'system',
+        `Server crashed again after ${max} automatic restart(s); staying offline.`
+      );
+      return;
+    }
+
+    this._crashRestartTimes.push(Date.now());
+    const delayMs = this._setting('autoRestartDelayMs');
+    this._setSchedule({ delayMs, reason: 'crash', backup: false });
+    this._appendLog(
+      'system',
+      `Server crashed; restarting in ${delayMs / 1000}s (attempt ${this._crashRestartTimes.length} of ${max}).`
+    );
   }
 
   _startInternal() {
@@ -203,9 +446,7 @@ export class MinecraftServerManager extends EventEmitter {
       throw new ServerConfigError(`Configured serverBatPath does not exist: ${batPath}`);
     }
 
-    const cwd = this.config.workingDirectory
-      ? path.resolve(this.config.workingDirectory)
-      : path.dirname(batPath);
+    const cwd = this.workingDirectory;
 
     if (!fs.existsSync(cwd)) {
       throw new ServerConfigError(`Configured workingDirectory does not exist: ${cwd}`);
@@ -218,6 +459,7 @@ export class MinecraftServerManager extends EventEmitter {
     });
 
     this._stopRequested = false;
+    this._intentionalStopSeen = false;
     this._ready = this.readyPattern === null;
     this._startedAt = new Date();
     this._partialStdout = '';
@@ -230,22 +472,27 @@ export class MinecraftServerManager extends EventEmitter {
     this._pid = child.pid ?? null;
     this._emitStatus();
 
+    // Writing to a process that just died must not crash the companion.
+    child.stdin?.on('error', () => {});
+
     this._exitPromise = new Promise((resolve) => {
       child.stdout?.on('data', (chunk) => this._handleOutput('stdout', chunk));
       child.stderr?.on('data', (chunk) => this._handleOutput('stderr', chunk));
 
       child.on('error', (err) => {
         this._appendLog('system', `Failed to start process: ${err.message}`);
-        if (!this._child) return;
+        if (this._child !== child) return;
         this._flushPartialLines();
         this._child = null;
         this._pid = null;
         this._ready = false;
+        this._clearSchedule({ emit: false });
         this._lastExit = {
           code: null,
           signal: null,
           at: new Date().toISOString(),
           requestedStop: this._stopRequested,
+          crashed: false,
           error: err.message,
         };
         this._setStatus(ServerStatus.OFFLINE);
@@ -254,21 +501,26 @@ export class MinecraftServerManager extends EventEmitter {
       });
 
       child.on('close', (code, signal) => {
-        if (!this._child) return;
+        if (this._child !== child) return;
         this._flushPartialLines();
         this._child = null;
         this._pid = null;
         this._ready = false;
+        this._clearSchedule({ emit: false });
+        // Exit codes cannot tell: a .bat ending in "pause" exits 0 after a crash.
+        const crashed = !this._stopRequested && !this._intentionalStopSeen;
         this._lastExit = {
           code,
           signal,
           at: new Date().toISOString(),
           requestedStop: this._stopRequested,
+          crashed,
         };
         this._appendLog(
           'system',
           `Server process exited (code=${code ?? 'null'}, signal=${signal ?? 'null'}).`
         );
+        if (crashed) this._scheduleCrashRestart();
         this._setStatus(ServerStatus.OFFLINE);
         this.emit('exit', this._lastExit);
         resolve(this._lastExit);
@@ -359,6 +611,10 @@ export class MinecraftServerManager extends EventEmitter {
     const line = rawLine.replace(/\r$/, '');
     this._appendLog(stream, line);
 
+    if (INTENTIONAL_STOP_PATTERN.test(line)) {
+      this._intentionalStopSeen = true;
+    }
+
     if (
       this.config.autoDismissPause &&
       PAUSE_PROMPT_PATTERN.test(line)
@@ -410,6 +666,15 @@ export class MinecraftServerManager extends EventEmitter {
   _emitStatus() {
     this.emit('status', this.getStatus());
   }
+}
+
+function formatDuration(totalSeconds) {
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  const parts = [];
+  if (minutes > 0) parts.push(`${minutes} minute${minutes === 1 ? '' : 's'}`);
+  if (seconds > 0) parts.push(`${seconds} second${seconds === 1 ? '' : 's'}`);
+  return parts.join(' ');
 }
 
 export function buildSpawnSpec({ batPath, cwd, platform = process.platform }) {

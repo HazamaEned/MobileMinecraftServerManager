@@ -165,14 +165,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ),
-            OutlinedButton(
+            OutlinedButton.icon(
               onPressed: _busy ? null : () => _submit(_test),
-              child: Text(_busy ? 'Please wait…' : 'Test connection'),
+              icon: const Icon(Icons.wifi_find),
+              label: Text(_busy ? 'Please wait…' : 'Test connection'),
             ),
             const SizedBox(height: 12),
-            FilledButton(
+            FilledButton.icon(
               onPressed: _busy ? null : () => _submit(_save),
-              child: const Text('Save'),
+              icon: const Icon(Icons.save_outlined),
+              label: const Text('Save'),
             ),
           ],
         ),

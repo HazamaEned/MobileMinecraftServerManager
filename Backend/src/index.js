@@ -1,7 +1,9 @@
 import os from 'node:os';
 import path from 'node:path';
 import { createApiServer } from './apiServer.js';
+import { BackupManager } from './backupManager.js';
 import { initConfigFile, loadConfig } from './config.js';
+import { PlayerTracker } from './playerTracker.js';
 import { MinecraftServerManager } from './serverManager.js';
 
 function getLanAddresses() {
@@ -38,7 +40,10 @@ async function main() {
 
   const config = loadConfig({ configPath });
   const manager = new MinecraftServerManager(config);
-  const apiServer = createApiServer({ config, manager });
+  const players = new PlayerTracker(manager);
+  const backups = new BackupManager({ config, manager });
+  manager.beforeOfflineStart = () => backups.createWhileLocked();
+  const apiServer = createApiServer({ config, manager, players, backups });
 
   await new Promise((resolve, reject) => {
     apiServer.once('error', reject);

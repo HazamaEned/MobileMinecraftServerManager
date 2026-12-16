@@ -12,6 +12,12 @@ export const DEFAULT_CONFIG = {
   stopTimeoutMs: 30000,
   maxLogLines: 500,
   autoDismissPause: true,
+  autoRestart: true,
+  autoRestartMaxAttempts: 3,
+  autoRestartWindowMs: 600000,
+  autoRestartDelayMs: 10000,
+  backupDirectory: '',
+  maxBackups: 10,
 };
 
 const PLACEHOLDER_TOKEN = 'CHANGE_ME_TO_A_STRONG_SECRET_TOKEN';
@@ -54,6 +60,20 @@ export function loadConfig({
   if (env.MCM_AUTO_DISMISS_PAUSE !== undefined) {
     merged.autoDismissPause = env.MCM_AUTO_DISMISS_PAUSE !== 'false';
   }
+  if (env.MCM_AUTO_RESTART !== undefined) {
+    merged.autoRestart = env.MCM_AUTO_RESTART !== 'false';
+  }
+  if (env.MCM_AUTO_RESTART_MAX_ATTEMPTS) {
+    merged.autoRestartMaxAttempts = Number(env.MCM_AUTO_RESTART_MAX_ATTEMPTS);
+  }
+  if (env.MCM_AUTO_RESTART_WINDOW_MS) {
+    merged.autoRestartWindowMs = Number(env.MCM_AUTO_RESTART_WINDOW_MS);
+  }
+  if (env.MCM_AUTO_RESTART_DELAY_MS) {
+    merged.autoRestartDelayMs = Number(env.MCM_AUTO_RESTART_DELAY_MS);
+  }
+  if (env.MCM_BACKUP_DIR) merged.backupDirectory = env.MCM_BACKUP_DIR;
+  if (env.MCM_MAX_BACKUPS) merged.maxBackups = Number(env.MCM_MAX_BACKUPS);
 
   validateConfig(merged, { configPath, hasFile });
 
@@ -85,6 +105,12 @@ export function initConfigFile({
     stopTimeoutMs: DEFAULT_CONFIG.stopTimeoutMs,
     maxLogLines: DEFAULT_CONFIG.maxLogLines,
     autoDismissPause: DEFAULT_CONFIG.autoDismissPause,
+    autoRestart: DEFAULT_CONFIG.autoRestart,
+    autoRestartMaxAttempts: DEFAULT_CONFIG.autoRestartMaxAttempts,
+    autoRestartWindowMs: DEFAULT_CONFIG.autoRestartWindowMs,
+    autoRestartDelayMs: DEFAULT_CONFIG.autoRestartDelayMs,
+    backupDirectory: DEFAULT_CONFIG.backupDirectory,
+    maxBackups: DEFAULT_CONFIG.maxBackups,
   };
 
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
@@ -117,5 +143,17 @@ function validateConfig(config, { configPath, hasFile }) {
 
   if (!Number.isInteger(config.maxLogLines) || config.maxLogLines < 10) {
     throw new Error(`Invalid maxLogLines "${config.maxLogLines}". Must be an integer >= 10.`);
+  }
+
+  for (const key of ['autoRestartMaxAttempts', 'maxBackups']) {
+    if (!Number.isInteger(config[key]) || config[key] < 1) {
+      throw new Error(`Invalid ${key} "${config[key]}". Must be an integer >= 1.`);
+    }
+  }
+
+  for (const key of ['autoRestartWindowMs', 'autoRestartDelayMs']) {
+    if (!Number.isFinite(config[key]) || config[key] < 0) {
+      throw new Error(`Invalid ${key} "${config[key]}". Must be >= 0 ms.`);
+    }
   }
 }

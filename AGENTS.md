@@ -20,7 +20,9 @@ MobileMinecraftServerManager/
 │   ├── src/
 │   │   ├── index.js              # CLI entry point (--init and server startup)
 │   │   ├── config.js             # Config loading, defaults, env overrides, validation
-│   │   ├── serverManager.js      # .bat process lifecycle, stdin commands, log ring buffer
+│   │   ├── serverManager.js      # .bat process lifecycle, stdin commands, log ring buffer, scheduled/crash restarts
+│   │   ├── backupManager.js      # World backups (zip via Windows' tar.exe)
+│   │   ├── playerTracker.js      # Online players, read from console output
 │   │   ├── apiServer.js          # HTTP REST API + bearer auth middleware
 │   │   └── websocket.js          # Minimal RFC 6455 WebSocket server (/ws)
 │   └── test/                     # Node built-in test runner (node --test)
@@ -36,8 +38,10 @@ MobileMinecraftServerManager/
     │   │   ├── theme/
     │   │   └── widgets/
     │   └── features/
+    │       ├── backups/          # Creating and listing world backups
     │       ├── console/          # Sending commands and viewing live server output
     │       ├── dashboard/        # Server overview and status
+    │       ├── players/          # Online players and moderation
     │       ├── server_control/   # Starting, stopping, and restarting the server
     │       └── settings/         # Laptop IP, port, token, and connection testing
     └── test/

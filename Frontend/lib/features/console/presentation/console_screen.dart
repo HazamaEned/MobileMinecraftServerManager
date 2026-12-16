@@ -23,7 +23,12 @@ class ConsoleScreen extends StatefulWidget {
 
 class _ConsoleScreenState extends State<ConsoleScreen> {
   /// Entries ending in a space are completed by the user before sending.
-  static const _quickCommands = ['list', 'save-all', 'time set day', 'say '];
+  static const _quickCommands = [
+    ('list', Icons.people_outline),
+    ('save-all', Icons.save_outlined),
+    ('time set day', Icons.wb_sunny_outlined),
+    ('say ', Icons.campaign_outlined),
+  ];
 
   final _input = TextEditingController();
   final _focus = FocusNode();
@@ -116,8 +121,9 @@ class _ConsoleScreenState extends State<ConsoleScreen> {
                   child: Row(
                     spacing: 8,
                     children: [
-                      for (final command in _quickCommands)
+                      for (final (command, icon) in _quickCommands)
                         ActionChip(
+                          avatar: Icon(icon),
                           label: Text(command.trim()),
                           onPressed: canSend && !_sending
                               ? () => _useQuickCommand(command)

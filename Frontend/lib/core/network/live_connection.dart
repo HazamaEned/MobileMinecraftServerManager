@@ -7,6 +7,7 @@ import 'package:web_socket_channel/io.dart';
 import '../config/connection_config.dart';
 import 'api_client.dart';
 import 'models.dart';
+import 'startup_progress.dart';
 
 enum LinkState { idle, connecting, connected, retrying, unauthorized }
 
@@ -29,6 +30,9 @@ class LiveConnection extends ChangeNotifier {
   String? _error;
   ServerStatus? _status;
   List<LogEntry> _logs = const [];
+  StartupProgress _startup = StartupProgress.initial;
+  PlayerList? _players;
+  BackupList? _backups;
 
   LinkState get link => _link;
 
@@ -38,6 +42,13 @@ class LiveConnection extends ChangeNotifier {
   /// Last known status; stale unless [link] is connected.
   ServerStatus? get status => _status;
   List<LogEntry> get logs => _logs;
+
+  /// Null until received, or if the companion is too old to report it.
+  PlayerList? get players => _players;
+  BackupList? get backups => _backups;
+
+  /// Only meaningful while [status] is starting.
+  StartupProgress get startup => _startup;
 
   /// Identifies the current connection loop; bumping it retires older loops.
   int _generation = 0;
@@ -65,6 +76,8 @@ class LiveConnection extends ChangeNotifier {
   void clear() {
     _status = null;
     _logs = const [];
+    _players = null;
+    _backups = null;
     _notify();
   }
 
@@ -130,8 +143,22 @@ class LiveConnection extends ChangeNotifier {
             for (final entry in json['logs'] as List<dynamic>)
               LogEntry.fromJson(entry as Map<String, dynamic>),
           ];
+          final players = json['players'];
+          final backups = json['backups'];
+          final playerList = players is Map<String, dynamic>
+              ? PlayerList.fromJson(players)
+              : null;
+          final backupList = backups is Map<String, dynamic>
+              ? BackupList.fromJson(backups)
+              : null;
           _status = status;
           _logs = logs;
+          _players = playerList;
+          _backups = backupList;
+          _startup = logs.fold(
+            StartupProgress.initial,
+            (progress, entry) => progress.advance(entry),
+          );
           _failures = 0;
           _setLink(LinkState.connected);
         case 'status':
@@ -139,10 +166,21 @@ class LiveConnection extends ChangeNotifier {
             json['status'] as Map<String, dynamic>,
           );
           _notify();
+        case 'players':
+          _players = PlayerList.fromJson(
+            json['players'] as Map<String, dynamic>,
+          );
+          _notify();
+        case 'backups':
+          _backups = BackupList.fromJson(
+            json['backups'] as Map<String, dynamic>,
+          );
+          _notify();
         case 'log':
           final entry = LogEntry.fromJson(
             json['entry'] as Map<String, dynamic>,
           );
+          _startup = _startup.advance(entry);
           final overflow = _logs.length + 1 - maxLogs;
           _logs = [..._logs.skip(overflow > 0 ? overflow : 0), entry];
           _notify();

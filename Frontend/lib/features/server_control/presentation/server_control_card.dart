@@ -4,6 +4,7 @@ import '../../../core/network/api_client.dart';
 import '../../../core/network/models.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_card.dart';
+import 'restart_dialog.dart';
 
 /// Start, stop, restart and force-stop buttons for the server.
 class ServerControlCard extends StatefulWidget {
@@ -11,6 +12,7 @@ class ServerControlCard extends StatefulWidget {
     super.key,
     required this.state,
     required this.live,
+    this.canSchedule = false,
     required this.createClient,
   });
 
@@ -18,6 +20,10 @@ class ServerControlCard extends StatefulWidget {
 
   /// Whether [state] is current; controls are disabled otherwise.
   final bool live;
+
+  /// Whether the companion supports delayed restarts and backups. An older one
+  /// would ignore the options and restart immediately.
+  final bool canSchedule;
   final ApiClient Function() createClient;
 
   @override
@@ -77,12 +83,16 @@ class _ServerControlCardState extends State<ServerControlCard> {
 
   void _start() => _run((client) => client.start());
 
-  void _restart() => _confirmThenRun(
-    title: 'Restart the server?',
-    message: 'Players will be disconnected until it is back up.',
-    confirmLabel: 'Restart server',
-    action: (client) => client.restart(),
-  );
+  Future<void> _restart() async {
+    final options = await showDialog<RestartOptions>(
+      context: context,
+      builder: (_) => RestartDialog(canSchedule: widget.canSchedule),
+    );
+    if (options == null || !mounted) return;
+    await _run(
+      (client) => client.restart(delay: options.delay, backup: options.backup),
+    );
+  }
 
   void _stop() => _confirmThenRun(
     title: 'Stop the server?',
@@ -115,32 +125,40 @@ class _ServerControlCardState extends State<ServerControlCard> {
             Row(
               children: [
                 Expanded(
-                  child: FilledButton(
+                  child: FilledButton.icon(
                     onPressed: enabled ? _stop : null,
-                    child: const Text('Stop'),
+                    icon: const Icon(Icons.stop),
+                    label: const Text('Stop'),
                   ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: OutlinedButton(
+                  child: OutlinedButton.icon(
                     onPressed: enabled ? _restart : null,
-                    child: const Text('Restart'),
+                    icon: const Icon(Icons.restart_alt),
+                    label: const Text('Restart'),
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 4),
-            TextButton(
+            TextButton.icon(
               style: TextButton.styleFrom(foregroundColor: AppColors.red),
               onPressed: enabled ? _forceStop : null,
-              child: const Text('Force stop'),
+              icon: const Icon(Icons.dangerous_outlined),
+              label: const Text('Force stop'),
             ),
           ] else
-            FilledButton(
+            FilledButton.icon(
               onPressed: enabled && widget.state == ServerState.offline
                   ? _start
                   : null,
-              child: Text(
+              icon: Icon(
+                widget.state == ServerState.stopping
+                    ? Icons.hourglass_empty
+                    : Icons.play_arrow,
+              ),
+              label: Text(
                 widget.state == ServerState.stopping
                     ? 'Stopping…'
                     : 'Start server',

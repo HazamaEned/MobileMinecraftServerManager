@@ -15,6 +15,8 @@ void main() {
           connection: connection,
           createClient: () => throw UnimplementedError(),
           onOpenConsole: () {},
+          onOpenPlayers: () {},
+          onOpenBackups: () {},
           onOpenSettings: () {},
           onRetry: () {},
         ),
@@ -38,6 +40,42 @@ void main() {
     await tester.pump();
     expect(find.text('Last known status'), findsOneWidget);
     expect(find.text('Uptime'), findsNothing);
+  });
+
+  testWidgets('shows progress only while starting', (tester) async {
+    final connection = LiveConnection();
+    addTearDown(connection.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DashboardScreen(
+          connection: connection,
+          createClient: () => throw UnimplementedError(),
+          onOpenConsole: () {},
+          onOpenPlayers: () {},
+          onOpenBackups: () {},
+          onOpenSettings: () {},
+          onRetry: () {},
+        ),
+      ),
+    );
+    connection.handleMessage(
+      '{"type":"snapshot","status":{"status":"starting"},"logs":'
+      '[{"id":1,"stream":"stdout","line":"Preparing level \\"world\\""}]}',
+    );
+    await tester.pump();
+    expect(find.text('Loading world'), findsOneWidget);
+    expect(find.text('Step 4 of 5'), findsOneWidget);
+
+    connection.handleMessage(
+      '{"type":"log","entry":'
+      '{"id":2,"stream":"stdout","line":"Preparing spawn area: 42%"}}',
+    );
+    await tester.pump();
+    expect(find.text('Preparing spawn area: 42%'), findsNWidgets(2));
+
+    connection.handleMessage('{"type":"status","status":{"status":"running"}}');
+    await tester.pump();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
   });
 
   test('formatUptime', () {

@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { createApiServer } from '../src/apiServer.js';
+import { BackupManager } from '../src/backupManager.js';
+import { PlayerTracker } from '../src/playerTracker.js';
 import { MinecraftServerManager, ServerStatus } from '../src/serverManager.js';
 
 const cleanups = [];
@@ -21,6 +23,8 @@ const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity 
 rl.on('line', (line) => {
   const cmd = line.trim();
   console.log('CMD:' + cmd);
+  if (cmd === 'save-all flush') console.log('[12:00:00] [Server thread/INFO]: Saved the game');
+  if (cmd === 'fake-join') console.log('[12:00:00] [Server thread/INFO]: Steve joined the game');
   if (cmd === 'stop') {
     rl.close();
     process.exit(0);
@@ -59,7 +63,10 @@ rl.on('line', (line) => {
   };
 
   const manager = new MinecraftServerManager(config);
-  const server = createApiServer({ config, manager });
+  const players = new PlayerTracker(manager);
+  const backups = new BackupManager({ config, manager });
+  manager.beforeOfflineStart = () => backups.createWhileLocked();
+  const server = createApiServer({ config, manager, players, backups });
 
   return { dir, config, manager, server };
 }
@@ -197,6 +204,62 @@ describe('apiServer', () => {
     assert.ok(received.some((m) => m.type === 'log' && m.entry.line.includes('CMD:ws-hello')));
 
     ws.close();
+  });
+
+  it('tracks players, backs up the world, and schedules restarts', async () => {
+    const { baseUrl, config, dir, manager } = await startTestServer();
+    fs.mkdirSync(path.join(dir, 'world'));
+    fs.writeFileSync(path.join(dir, 'world', 'level.dat'), 'data');
+
+    const call = async (method, route, body) => {
+      const res = await fetch(`${baseUrl}${route}`, {
+        method,
+        headers: { Authorization: `Bearer ${config.authToken}` },
+        body: body && JSON.stringify(body),
+      });
+      return { status: res.status, json: await res.json() };
+    };
+    const until = async (predicate) => {
+      for (let i = 0; i < 200; i++) {
+        if (await predicate()) return;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.fail('Timed out waiting for condition');
+    };
+    const running = () => manager.getStatus().status === ServerStatus.RUNNING;
+
+    for (const route of ['/api/players', '/api/backups']) {
+      assert.equal((await fetch(`${baseUrl}${route}`)).status, 401);
+    }
+
+    await call('POST', '/api/server/start');
+    await until(running);
+
+    await call('POST', '/api/server/command', { command: 'fake-join' });
+    await until(async () => (await call('GET', '/api/players')).json.online?.[0] === 'Steve');
+
+    const started = await call('POST', '/api/backups');
+    assert.equal(started.status, 200);
+    assert.equal(started.json.running, true);
+    await until(async () => !(await call('GET', '/api/backups')).json.running);
+    const { json: backups } = await call('GET', '/api/backups');
+    assert.equal(backups.lastError, null);
+    assert.equal(backups.items.length, 1);
+
+    const scheduled = await call('POST', '/api/server/restart', { delaySeconds: 60 });
+    assert.equal(scheduled.json.scheduledRestart.reason, 'user');
+    const cancelled = await call('POST', '/api/server/restart/cancel');
+    assert.equal(cancelled.json.scheduledRestart, null);
+    assert.equal((await call('POST', '/api/server/restart/cancel')).status, 409);
+    assert.equal((await call('POST', '/api/server/restart', { delaySeconds: 'soon' })).status, 400);
+
+    const { pid } = manager.getStatus();
+    // Backup names have one-second resolution.
+    await new Promise((r) => setTimeout(r, 1100));
+    await call('POST', '/api/server/restart', { backup: true });
+    await until(() => running() && manager.getStatus().pid !== pid);
+    assert.equal((await call('GET', '/api/backups')).json.items.length, 2);
+    assert.deepEqual((await call('GET', '/api/players')).json.online, []);
   });
 
   it('survives a WebSocket client resetting its connection', async () => {

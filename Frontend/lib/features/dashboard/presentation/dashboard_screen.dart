@@ -5,10 +5,14 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/network/live_connection.dart';
 import '../../../core/network/models.dart';
+import '../../../core/network/startup_progress.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/app_card.dart';
 import '../../../core/widgets/log_line.dart';
 import '../../../core/widgets/status_badge.dart';
+import '../../backups/presentation/backups_card.dart';
+import '../../players/presentation/players_card.dart';
+import '../../server_control/presentation/restart_notice.dart';
 import '../../server_control/presentation/server_control_card.dart';
 
 /// Live overview of the Minecraft server.
@@ -19,6 +23,8 @@ class DashboardScreen extends StatelessWidget {
     required this.createClient,
     required this.onOpenSettings,
     required this.onOpenConsole,
+    required this.onOpenPlayers,
+    required this.onOpenBackups,
     required this.onRetry,
   });
 
@@ -26,6 +32,8 @@ class DashboardScreen extends StatelessWidget {
   final ApiClient Function() createClient;
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenConsole;
+  final VoidCallback onOpenPlayers;
+  final VoidCallback onOpenBackups;
   final VoidCallback onRetry;
 
   @override
@@ -56,17 +64,41 @@ class DashboardScreen extends StatelessWidget {
                 const SizedBox(height: 16),
               ],
               if (connection.status case final status?) ...[
+                if (connection.link == LinkState.connected &&
+                    RestartNotice.isNeededFor(status)) ...[
+                  RestartNotice(status: status, createClient: createClient),
+                  const SizedBox(height: 16),
+                ],
                 _StatusCard(
                   status: status,
+                  startup: connection.startup,
                   live: connection.link == LinkState.connected,
                 ),
                 const SizedBox(height: 16),
                 ServerControlCard(
                   state: status.state,
-                  live: connection.link == LinkState.connected,
+                  // The companion refuses these while a backup is running.
+                  live:
+                      connection.link == LinkState.connected &&
+                      !(connection.backups?.running ?? false),
+                  canSchedule: connection.backups != null,
                   createClient: createClient,
                 ),
                 const SizedBox(height: 16),
+                if (connection.players case final players?) ...[
+                  PlayersCard(players: players, onOpen: onOpenPlayers),
+                  const SizedBox(height: 16),
+                ],
+                if (connection.backups case final backups?) ...[
+                  BackupsCard(
+                    // Progress is a guess once the link is down.
+                    backups: connection.link == LinkState.connected
+                        ? backups
+                        : BackupList(items: backups.items),
+                    onOpen: onOpenBackups,
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 _RecentLogsCard(
                   logs: connection.logs,
                   onOpenConsole: onOpenConsole,
@@ -108,13 +140,18 @@ class _LinkCard extends StatelessWidget {
           ),
           if (connection.link == LinkState.unauthorized) ...[
             const SizedBox(height: 12),
-            OutlinedButton(
+            OutlinedButton.icon(
               onPressed: onOpenSettings,
-              child: const Text('Open settings'),
+              icon: const Icon(Icons.settings_outlined),
+              label: const Text('Open settings'),
             ),
           ] else if (connection.link == LinkState.retrying) ...[
             const SizedBox(height: 12),
-            OutlinedButton(onPressed: onRetry, child: const Text('Retry now')),
+            OutlinedButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry now'),
+            ),
           ],
         ],
       ),
@@ -123,9 +160,14 @@ class _LinkCard extends StatelessWidget {
 }
 
 class _StatusCard extends StatelessWidget {
-  const _StatusCard({required this.status, required this.live});
+  const _StatusCard({
+    required this.status,
+    required this.startup,
+    required this.live,
+  });
 
   final ServerStatus status;
+  final StartupProgress startup;
   final bool live;
 
   @override
@@ -145,6 +187,10 @@ class _StatusCard extends StatelessWidget {
         children: [
           StatusBadge(label: label, color: live ? color : AppColors.muted),
           const SizedBox(height: 12),
+          if (live && status.state == ServerState.starting) ...[
+            _StartupBar(startup),
+            const SizedBox(height: 8),
+          ],
           // Uptime is a guess once the link is down, so only show it live.
           if (live && status.state != ServerState.offline)
             _Row('Uptime', _Uptime(status: status)),
@@ -160,12 +206,47 @@ class _StatusCard extends StatelessWidget {
         exit.error ??
         (exit.requestedStop
             ? 'Stopped'
+            : exit.crashed
+            ? 'Crashed (code ${exit.code ?? '?'})'
             : 'Exited on its own (code ${exit.code ?? '?'})');
     final at = exit.at;
     if (at == null) return how;
     String two(int n) => n.toString().padLeft(2, '0');
     return '$how, ${at.year}-${two(at.month)}-${two(at.day)} '
         '${two(at.hour)}:${two(at.minute)}';
+  }
+}
+
+class _StartupBar extends StatelessWidget {
+  const _StartupBar(this.progress);
+
+  final StartupProgress progress;
+
+  @override
+  Widget build(BuildContext context) {
+    final percent = progress.percent;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(percent == null ? progress.label : '${progress.label}: $percent%'),
+        const SizedBox(height: 8),
+        // Glides between steps instead of jumping.
+        TweenAnimationBuilder<double>(
+          tween: Tween(end: progress.fraction),
+          duration: const Duration(milliseconds: 400),
+          builder: (context, value, _) => LinearProgressIndicator(
+            value: value,
+            minHeight: 8,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Step ${progress.step + 1} of ${progress.stepCount}',
+          style: const TextStyle(color: AppColors.muted, fontSize: 12),
+        ),
+      ],
+    );
   }
 }
 
@@ -255,9 +336,10 @@ class _RecentLogsCard extends StatelessWidget {
             ),
           for (final entry in recent) LogLine(entry, maxLines: 2),
           const SizedBox(height: 12),
-          OutlinedButton(
+          OutlinedButton.icon(
             onPressed: onOpenConsole,
-            child: const Text('Open console'),
+            icon: const Icon(Icons.terminal),
+            label: const Text('Open console'),
           ),
         ],
       ),

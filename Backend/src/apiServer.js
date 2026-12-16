@@ -7,7 +7,7 @@ const MAX_BODY_BYTES = 64 * 1024;
 /**
  * Creates the HTTP REST + WebSocket server wrapping a MinecraftServerManager.
  */
-export function createApiServer({ config, manager }) {
+export function createApiServer({ config, manager, players, backups }) {
   const clients = new Set();
 
   const onLog = (entry) => {
@@ -17,12 +17,21 @@ export function createApiServer({ config, manager }) {
     broadcast(clients, { type: 'status', status });
   };
 
+  const onPlayers = (state) => {
+    broadcast(clients, { type: 'players', players: state });
+  };
+  const onBackups = (state) => {
+    broadcast(clients, { type: 'backups', backups: state });
+  };
+
   manager.on('log', onLog);
   manager.on('status', onStatus);
+  players.on('change', onPlayers);
+  backups.on('change', onBackups);
 
   const server = http.createServer(async (req, res) => {
     try {
-      await handleHttpRequest(req, res, { config, manager });
+      await handleHttpRequest(req, res, { config, manager, players, backups });
     } catch (err) {
       const statusCode = err.statusCode || 500;
       sendJson(res, statusCode, {
@@ -57,6 +66,8 @@ export function createApiServer({ config, manager }) {
       type: 'snapshot',
       status: manager.getStatus(),
       logs: manager.getLogs({ limit: 200 }),
+      players: players.getState(),
+      backups: backups.getState(),
     });
 
     ws.on('message', (raw) => {
@@ -71,6 +82,8 @@ export function createApiServer({ config, manager }) {
   server.on('close', () => {
     manager.off('log', onLog);
     manager.off('status', onStatus);
+    players.off('change', onPlayers);
+    backups.off('change', onBackups);
     for (const ws of clients) {
       ws.close(1001, 'Server shutting down');
     }
@@ -80,7 +93,7 @@ export function createApiServer({ config, manager }) {
   return server;
 }
 
-async function handleHttpRequest(req, res, { config, manager }) {
+async function handleHttpRequest(req, res, { config, manager, players, backups }) {
   setCorsHeaders(res);
 
   if (req.method === 'OPTIONS') {
@@ -96,7 +109,7 @@ async function handleHttpRequest(req, res, { config, manager }) {
     sendJson(res, 200, {
       ok: true,
       service: 'mcm-host-companion',
-      version: '0.1.0',
+      version: '0.2.0',
     });
     return;
   }
@@ -142,8 +155,28 @@ async function handleHttpRequest(req, res, { config, manager }) {
 
   if (req.method === 'POST' && pathname === '/api/server/restart') {
     const body = await readJsonBody(req);
-    const status = await manager.restart({ force: Boolean(body.force) });
+    const { delaySeconds = 0, backup = false } = body;
+    // These take longer than a request should, so only scheduling is awaited.
+    const status =
+      delaySeconds !== 0 || backup
+        ? manager.scheduleRestart({ delaySeconds, backup: Boolean(backup) })
+        : await manager.restart({ force: Boolean(body.force) });
     sendJson(res, 200, status);
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/server/restart/cancel') {
+    sendJson(res, 200, manager.cancelScheduledRestart());
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/players') {
+    sendJson(res, 200, players.getState());
+    return;
+  }
+
+  if (pathname === '/api/backups' && (req.method === 'GET' || req.method === 'POST')) {
+    sendJson(res, 200, req.method === 'POST' ? backups.start() : backups.getState());
     return;
   }
 

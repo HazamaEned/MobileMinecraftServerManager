@@ -7,5 +7,11 @@
   "stopCommand": "stop",
   "stopTimeoutMs": 30000,
   "maxLogLines": 500,
-  "autoDismissPause": true
+  "autoDismissPause": true,
+  "autoRestart": true,
+  "autoRestartMaxAttempts": 3,
+  "autoRestartWindowMs": 600000,
+  "autoRestartDelayMs": 10000,
+  "backupDirectory": "",
+  "maxBackups": 10
 }

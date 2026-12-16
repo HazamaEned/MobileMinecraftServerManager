@@ -1,33 +1,101 @@
 # MobileMinecraftServerManager
-Mobile app for managing a Minecraft server from a phone while the host laptop is on.
 
-## Repository layout
+Manage a Minecraft server running on a Windows 11 laptop from an Android phone on
+the same Wi-Fi network.
 
-The Flutter application will live in `Frontend/`.
+From the app you can:
 
-```text
-Frontend/
-├── assets/
-│   ├── icons/
-│   └── images/
-├── lib/
-│   ├── app/                  # App entry setup, navigation, and app-level composition
-│   ├── core/                 # Shared config, networking, theme, and reusable widgets
-│   └── features/
-│       ├── console/          # Sending commands and viewing server output
-│       ├── dashboard/        # Server overview and status
-│       ├── server_control/   # Starting, stopping, and restarting the server
-│       └── settings/         # App and connection settings
-└── test/
-    ├── core/
-    └── features/
+- Start, stop, restart, or force stop the server
+- See live status, uptime, and startup progress
+- Watch the console live and send commands
+- See who is online, and kick, ban, op, or whitelist players
+- Back up the world, and restart with a countdown that warns players
+
+The backend also starts the server again if it crashes.
+
+The laptop must be on and running the backend for the app to connect.
+
+## How it works
+
+| Part | Runs on | What it does |
+| :--- | :--- | :--- |
+| [`Backend/`](Backend/README.md) | Windows 11 laptop | Node.js service that launches your Minecraft `.bat` file and exposes it over HTTP and WebSocket on port `8787` |
+| `Frontend/` | Android phone | Flutter app that connects to the backend |
+
+## Setup
+
+### 1. Laptop (backend)
+
+Requires Node.js 20 or newer and a Minecraft server that starts from a `.bat` file.
+There are no packages to install.
+
+```powershell
+cd Backend
+npm run init-config
 ```
 
-Keep feature-specific code inside its feature folder. As a feature grows, organize
-it into `data/` (API and persistence), `domain/` (models and business rules), and
-`presentation/` (screens and UI). Put code shared by multiple features in `lib/core/`.
+This creates `Backend/config.json` with a random `authToken`. Set `serverBatPath` in
+that file to your server's `.bat` file, using double backslashes
+(`C:\\MinecraftServer\\run.bat`), then start the backend:
 
-The app is intended to let you run server commands, restart the server, and open
-or close it remotely.
+```powershell
+npm start
+```
 
+It prints the laptop's LAN IP address and port. If the phone can't connect, allow
+inbound TCP port `8787` on the **Private** profile in Windows Defender Firewall.
 
+### 2. Phone (app)
+
+Build the APK on any computer with Flutter (Dart SDK 3.14.3 or newer), JDK 17+, and the Android
+SDK:
+
+```powershell
+cd Frontend
+flutter build apk --release
+```
+
+Copy `Frontend/build/app/outputs/flutter-apk/app-release.apk` to the phone and install
+it. On the app's **Connection** screen, enter the laptop's LAN IP, the port, and the `authToken`
+from `Backend/config.json`, then test the connection and save.
+
+## Security
+
+The backend is meant for a trusted home network. It uses plain HTTP, so don't expose
+port `8787` directly to the internet. Anyone with the `authToken` can control the
+server; `Backend/config.json` is gitignored and should never be committed.
+
+## Development
+
+```powershell
+# Backend tests
+npm --prefix Backend test
+
+# Frontend checks
+cd Frontend
+flutter analyze
+flutter test
+```
+
+```text
+Backend/
+├── src/                  # Config, .bat process management, HTTP API, WebSocket
+└── test/
+Frontend/
+├── android/
+├── lib/
+│   ├── app/              # App setup and navigation
+│   ├── core/             # Shared config, networking, theme, and widgets
+│   └── features/
+│       ├── console/
+│       ├── dashboard/
+│       ├── server_control/
+│       └── settings/
+└── test/
+```
+
+## More documentation
+
+- [`Backend/README.md`](Backend/README.md): backend setup and API reference
+- [`HANDOFF.md`](HANDOFF.md): current state and roadmap
+- [`AGENTS.md`](AGENTS.md): architecture rules and conventions for contributors

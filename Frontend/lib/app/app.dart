@@ -5,8 +5,10 @@ import '../core/config/connection_store.dart';
 import '../core/network/api_client.dart';
 import '../core/network/live_connection.dart';
 import '../core/theme/app_theme.dart';
+import '../features/backups/presentation/backups_screen.dart';
 import '../features/console/presentation/console_screen.dart';
 import '../features/dashboard/presentation/dashboard_screen.dart';
+import '../features/players/presentation/players_screen.dart';
 import '../features/settings/presentation/settings_screen.dart';
 
 /// Owns the saved config and the live connection, and ties the connection to
@@ -75,6 +77,24 @@ class _AppState extends State<App> {
     );
   }
 
+  void _openPlayers() {
+    _navigator.currentState?.push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            PlayersScreen(connection: _connection, createClient: _createClient),
+      ),
+    );
+  }
+
+  void _openBackups() {
+    _navigator.currentState?.push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            BackupsScreen(connection: _connection, createClient: _createClient),
+      ),
+    );
+  }
+
   /// Only reachable from screens shown once a config exists.
   ApiClient _createClient() => ApiClient(_config!);
 
@@ -92,6 +112,8 @@ class _AppState extends State<App> {
               createClient: _createClient,
               onOpenSettings: _openSettings,
               onOpenConsole: _openConsole,
+              onOpenPlayers: _openPlayers,
+              onOpenBackups: _openBackups,
               onRetry: _connect,
             ),
     );

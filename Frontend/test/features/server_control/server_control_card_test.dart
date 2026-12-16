@@ -15,6 +15,7 @@ void main() {
     WidgetTester tester,
     ServerState state, {
     bool live = true,
+    bool canSchedule = false,
     http.Response Function()? respond,
   }) => tester.pumpWidget(
     MaterialApp(
@@ -22,6 +23,7 @@ void main() {
         body: ServerControlCard(
           state: state,
           live: live,
+          canSchedule: canSchedule,
           createClient: () => ApiClient(
             const ConnectionConfig(host: 'h', port: 1, token: 't'),
             client: MockClient((request) async {
@@ -66,6 +68,23 @@ void main() {
       '/api/server/stop {"force":false}',
       '/api/server/restart',
       '/api/server/stop {"force":true}',
+    ]);
+  });
+
+  testWidgets('restart can count down and back up first', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await pump(tester, ServerState.running, canSchedule: true);
+    await tester.tap(find.text('Restart'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('5 min'));
+    await tester.tap(find.text('Back up the world'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Start countdown'));
+    await tester.pumpAndSettle();
+    expect(requests, [
+      '/api/server/restart {"delaySeconds":300,"backup":true}',
     ]);
   });
 
